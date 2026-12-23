@@ -88,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             embedder_name: str = idx._embedder_name or settings.embedder  # type: ignore[attr-defined]
             try:
                 emb = get_embedder(embedder_name)
+                idx.check_embedder(emb)
             except SimILError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
 

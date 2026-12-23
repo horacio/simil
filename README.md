@@ -363,9 +363,9 @@ simil index ~/Music --embedder effnet-discogs
 ```
 
 **Audio preprocessing:** 16 kHz mono → log-compressed mel-spectrogram
-(128 bins, 512-point FFT, 256 hop) → non-overlapping 96-frame patches (~1.5 s
-each) → per-patch mean/std normalisation → ONNX inference → mean-pool all
-patches → L2-normalise.
+(96 bands, 512-point FFT, 256 hop, `log10(1 + 10000·x)`) → non-overlapping
+128-frame patches (~2 s each) → ONNX inference → mean-pool all patches →
+L2-normalise. This matches Essentia's `TensorflowPredictEffnetDiscogs`.
 
 ### CLAP (`clap`)
 
@@ -771,9 +771,18 @@ You switched embedders without rebuilding. Run:
 simil index ~/Music --embedder effnet-discogs --full
 ```
 
+### "Index was built with different 'effnet-discogs' audio preprocessing"
+
+The index predates a change in how audio is prepared for the model, so its
+vectors cannot be compared with new ones. Rebuild it:
+
+```bash
+simil index ~/Music --embedder effnet-discogs --full
+```
+
 ### "EmbeddingError: Audio too short"
 
-The file is too short to produce even one mel-spectrogram patch (~0.4 seconds
+The file is too short to produce even one mel-spectrogram patch (~2 seconds
 for EffNet). Skip it or find a longer version.
 
 ### "laion-clap is not installed"

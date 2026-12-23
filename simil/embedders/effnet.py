@@ -6,7 +6,7 @@ audio embeddings. This is the same model powering cosine.club's 1M+ track index.
 Model details (confirmed from Essentia model JSON):
   URL:   https://essentia.upf.edu/models/music-style-classification/discogs-effnet/discogs-effnet-bsdynamic-1.onnx
   Size:  ~18 MB
-  Input: mel-spectrogram patches, shape (n_patches, 128, 96), at 16 kHz
+  Input: mel-spectrogram patches, shape (n_patches, 128 frames, 96 mel bands), at 16 kHz
   Output embeddings: PartitionedCall:1, shape (n_patches, 1280)
 """
 
@@ -42,12 +42,14 @@ MODEL_FILENAME = "discogs-effnet-bsdynamic-1.onnx"
 # reject TF-style names containing colons (e.g. "PartitionedCall:1").
 EMBEDDING_OUTPUT_IDX = 1
 
-# Audio preprocessing parameters matching Essentia's TensorflowPredictEffnetDiscogs
+# Audio preprocessing parameters matching Essentia's TensorflowPredictEffnetDiscogs.
+# Note the axis order: 128 is the number of *frames*, 96 the number of *mel bands*.
 SAMPLE_RATE: int = 16_000
-N_MELS: int = 128
+N_MELS: int = 96
 N_FFT: int = 512        # 32 ms window at 16 kHz
 HOP_LENGTH: int = 256   # 16 ms hop, 50% overlap
-PATCH_FRAMES: int = 96  # ~1.5 s per patch (96 × 16 ms)
+PATCH_FRAMES: int = 128  # ~2 s per patch (128 × 16 ms)
+LOG_SCALE: float = 10_000.0  # log10(1 + LOG_SCALE * mel)
 EMBEDDING_DIM: int = 1_280
 
 
@@ -59,12 +61,11 @@ class EffNetEmbedder(BaseEmbedder):
 
     Converts audio to a 1280-dimensional embedding by:
       1. Loading audio at 16 kHz (mono, up to 3 min from the 10% mark).
-      2. Computing a log-compressed mel-spectrogram (128 bins, hop=256).
-      3. Windowing into non-overlapping 96-frame patches (~1.5 s each).
-      4. Per-patch mean/std normalisation.
-      5. Running all patches through the ONNX model in one batch call.
-      6. Mean-pooling the per-patch embeddings → (1280,).
-      7. L2-normalising.
+      2. Computing a log-compressed mel-spectrogram (96 bands, hop=256).
+      3. Windowing into non-overlapping 128-frame patches (~2 s each).
+      4. Running all patches through the ONNX model in one batch call.
+      5. Mean-pooling the per-patch embeddings → (1280,).
+      6. L2-normalising.
 
     Model weights (~18 MB) are downloaded on first use and cached in
     ``~/.simil/models/`` (or ``SIMIL_MODEL_DIR`` env var).
@@ -98,6 +99,7 @@ class EffNetEmbedder(BaseEmbedder):
             "n_fft": N_FFT,
             "hop_length": HOP_LENGTH,
             "patch_frames": PATCH_FRAMES,
+            "compression": "log10(1 + 10000 * mel)",
             "mono": True,
         }
 
@@ -256,19 +258,19 @@ class EffNetEmbedder(BaseEmbedder):
 
 
 def _audio_to_patches(audio: np.ndarray) -> np.ndarray:
-    """Convert a 16 kHz mono waveform to normalised mel-spectrogram patches.
+    """Convert a 16 kHz mono waveform to log-mel-spectrogram patches.
 
     Replicates the preprocessing performed by Essentia's
     ``TensorflowPredictEffnetDiscogs`` algorithm:
-      - Log-compressed mel-spectrogram (128 bins, hop=256, n_fft=512)
-      - Non-overlapping patches of 96 frames (~1.5 s each)
-      - Per-patch zero-mean / unit-std normalisation
+      - Mel-spectrogram (96 bands, hop=256, n_fft=512)
+      - ``log10(1 + 10000 * mel)`` compression, with no further normalisation
+      - Non-overlapping patches of 128 frames (~2 s each)
 
     Args:
         audio: 1-D float32 waveform at SAMPLE_RATE (16 kHz).
 
     Returns:
-        Float32 array of shape (n_patches, 128, 96).
+        Float32 array of shape (n_patches, PATCH_FRAMES, N_MELS) = (n, 128, 96).
         Returns shape (0, 128, 96) if audio is too short for even one patch.
     """
     mel = librosa.feature.melspectrogram(
@@ -279,26 +281,12 @@ def _audio_to_patches(audio: np.ndarray) -> np.ndarray:
         n_mels=N_MELS,
         fmax=SAMPLE_RATE // 2,
     )
-    mel_db = librosa.power_to_db(mel, ref=np.max)  # (128, T)
+    log_mel = np.log10(1.0 + LOG_SCALE * mel).T.astype(np.float32)  # (T, 96)
 
-    n_frames = mel_db.shape[1]
-    n_patches = n_frames // PATCH_FRAMES
-
-    if n_patches == 0:
-        return np.empty((0, N_MELS, PATCH_FRAMES), dtype=np.float32)
-
-    # Trim to exact multiple of PATCH_FRAMES, then reshape
-    mel_db = mel_db[:, : n_patches * PATCH_FRAMES]          # (128, n×96)
-    patches = mel_db.reshape(N_MELS, n_patches, PATCH_FRAMES)
-    patches = np.ascontiguousarray(patches.transpose(1, 0, 2))  # (n, 128, 96)
-    patches = patches.astype(np.float32)
-
-    # Per-patch standardisation (zero-mean, unit-variance)
-    mean = patches.mean(axis=(1, 2), keepdims=True)
-    std = patches.std(axis=(1, 2), keepdims=True)
-    patches = (patches - mean) / (std + 1e-6)
-
-    return patches
+    # Trim to an exact multiple of PATCH_FRAMES, then split along time.
+    # Yields shape (0, 128, 96) when there is not enough audio for one patch.
+    n_patches = log_mel.shape[0] // PATCH_FRAMES
+    return log_mel[: n_patches * PATCH_FRAMES].reshape(n_patches, PATCH_FRAMES, N_MELS)
 
 
 # ── Model management ──────────────────────────────────────────────────────────

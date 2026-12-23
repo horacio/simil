@@ -276,6 +276,7 @@ def search(
     embedder_name: str = getattr(idx, "_embedder_name", None) or "mfcc"
     try:
         emb = get_embedder(embedder_name)
+        idx.check_embedder(emb)  # type: ignore[union-attr]
     except SimILError as exc:
         _abort(str(exc))
 
@@ -415,6 +416,7 @@ def add(
     embedder_name: str = getattr(idx, "_embedder_name", None) or "mfcc"
     try:
         emb = get_embedder(embedder_name)
+        idx.check_embedder(emb)  # type: ignore[union-attr]
     except SimILError as exc:
         _abort(str(exc))
 
