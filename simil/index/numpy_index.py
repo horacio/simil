@@ -20,6 +20,24 @@ logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 
 
+def _centre(raw: np.ndarray, centroid: np.ndarray) -> np.ndarray:
+    """Subtract *centroid* from each row and L2-normalise the result."""
+    centred = raw - centroid
+    norms = np.linalg.norm(centred, axis=1, keepdims=True)
+    return (centred / np.maximum(norms, 1e-8)).astype(np.float32)
+
+
+def _uncentre(centred: np.ndarray, centroid: np.ndarray) -> np.ndarray:
+    """Invert :func:`_centre` for rows that were unit-norm before centring.
+
+    Each raw row is ``centroid + s * row`` for the ``s >= 0`` that makes it unit-norm.
+    """
+    rows, mu = centred.astype(np.float64), centroid.astype(np.float64)
+    proj = rows @ mu
+    s = -proj + np.sqrt(np.maximum(proj**2 + 1.0 - mu @ mu, 0.0))
+    return mu + s[:, None] * rows
+
+
 class NumpyIndex:
     """In-memory vector index backed by a NumPy matrix.
 
@@ -124,9 +142,10 @@ class NumpyIndex:
         mean and renormalising collapses that bias and lets cosine distance
         reflect true similarity rather than a shared "sounds like music" signal.
 
-        Call this once after all vectors have been added.  The centroid is saved
-        with the index and applied to query vectors at search time so both sides
-        of the dot product live in the same centred space.
+        The centroid is saved with the index and applied to query vectors at
+        search time so both sides of the dot product live in the same centred
+        space.  Safe to call again after adding or removing vectors: any previous
+        centring is undone first, so the mean is always that of the raw vectors.
 
         Returns:
             The centroid vector that was subtracted (shape ``(embedding_dim,)``).
@@ -135,12 +154,10 @@ class NumpyIndex:
         if self._matrix.shape[0] == 0:
             return np.zeros(self._embedding_dim, dtype=np.float32)
 
-        centroid = self._matrix.mean(axis=0)  # (D,)
-        centered = self._matrix - centroid[None, :]  # (N, D)
-        norms = np.linalg.norm(centered, axis=1, keepdims=True)
-        norms = np.maximum(norms, 1e-8)
-        self._matrix = (centered / norms).astype(np.float32)
-        self._centroid = centroid.astype(np.float32)
+        raw = self._matrix if self._centroid is None else _uncentre(self._matrix, self._centroid)
+        centroid = raw.mean(axis=0).astype(np.float32)  # (D,)
+        self._matrix = _centre(raw, centroid)
+        self._centroid = centroid
         logger.info(
             "Centred NumpyIndex: corpus mean norm=%.4f  (size=%d)",
             float(np.linalg.norm(centroid)),
@@ -289,6 +306,9 @@ class NumpyIndex:
                 centroid_path = path / "centroid.npy"
                 np.save(str(centroid_tmp), self._centroid)
                 os.replace(str(centroid_tmp), str(centroid_path))
+            else:
+                # Don't leave a previous build's centroid next to un-centred vectors.
+                (path / "centroid.npy").unlink(missing_ok=True)
 
             # --- meta.json ---
             meta = {
@@ -379,14 +399,18 @@ class NumpyIndex:
         """Merge ``_pending`` vectors into ``_matrix``.
 
         Called lazily before any read operation (search, save, get_vector).
+        Pending vectors are raw, so they are centred first if the index is.
         """
         if not self._pending:
             return
 
+        pending_array = np.stack(self._pending, axis=0).astype(np.float32)
+        if self._centroid is not None:
+            pending_array = _centre(pending_array, self._centroid)
+
         if self._matrix.shape[0] == 0:
-            self._matrix = np.stack(self._pending, axis=0).astype(np.float32)
+            self._matrix = pending_array
         else:
-            pending_array = np.stack(self._pending, axis=0).astype(np.float32)
             self._matrix = np.concatenate([self._matrix, pending_array], axis=0)
 
         self._pending.clear()

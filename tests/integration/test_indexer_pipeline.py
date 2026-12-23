@@ -112,6 +112,21 @@ class TestIndexerPipeline:
         assert result2.skipped == 5
         assert result2.indexed == 0
 
+    def test_rerun_does_not_change_search_results(
+        self, library_dir: Path, mock_embedder: object, settings: Settings
+    ) -> None:
+        """Re-running on an unchanged library must leave scores intact."""
+        _make_indexer(mock_embedder, settings).build(library_dir)
+        query = mock_embedder.embed(library_dir / "tone_0.wav")
+        before = NumpyIndex.load(settings.index_dir).search(query)
+
+        _reload_indexer(mock_embedder, settings).build(library_dir)
+        after = NumpyIndex.load(settings.index_dir).search(query)
+
+        assert before[0][1] == pytest.approx(1.0, abs=1e-4)
+        assert [t for t, _ in after] == [t for t, _ in before]
+        np.testing.assert_allclose([s for _, s in after], [s for _, s in before], atol=1e-4)
+
     def test_incremental_reindexes_changed_file(
         self, library_dir: Path, mock_embedder: object, settings: Settings
     ) -> None:

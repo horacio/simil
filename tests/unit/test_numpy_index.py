@@ -131,6 +131,75 @@ class TestRemove:
             idx.remove("does_not_exist")
 
 
+class TestCenter:
+    """Centring must stay correct when an index is updated."""
+
+    @staticmethod
+    def _biased(n: int, seed: int = 0, dim: int = 32) -> np.ndarray:
+        """Unit vectors sharing a strong common direction, like EffNet embeddings."""
+        v = np.random.default_rng(seed).standard_normal((n, dim)) + 5.0
+        return (v / np.linalg.norm(v, axis=1, keepdims=True)).astype(np.float32)
+
+    @staticmethod
+    def _index(vecs: np.ndarray) -> NumpyIndex:
+        idx = NumpyIndex(vecs.shape[1])
+        idx.add_batch([str(i) for i in range(len(vecs))], list(vecs))
+        return idx
+
+    def test_center_twice_is_noop(self) -> None:
+        vecs = self._biased(50)
+        idx = self._index(vecs)
+        idx.center()
+        before = idx.search(vecs[0], top_k=50)
+        for _ in range(5):
+            idx.center()
+        after = idx.search(vecs[0], top_k=50)
+        assert [t for t, _ in after] == [t for t, _ in before]
+        np.testing.assert_allclose([s for _, s in after], [s for _, s in before], atol=1e-4)
+
+    def test_incremental_matches_full_build(self, tmp_path: Path) -> None:
+        vecs = self._biased(60)
+        full = self._index(vecs)
+        full.center()
+
+        initial = self._index(vecs[:40])
+        initial.center()
+        initial.save(tmp_path)
+        incremental = NumpyIndex.load(tmp_path)
+        incremental.add_batch([str(i) for i in range(40, 60)], list(vecs[40:]))
+        incremental.center()
+
+        np.testing.assert_allclose(incremental._centroid, full._centroid, atol=1e-5)
+        np.testing.assert_allclose(incremental._matrix, full._matrix, atol=1e-4)
+
+    def test_vector_added_after_centering_finds_itself(self) -> None:
+        """`simil add` appends to a centred index without re-centring."""
+        vecs = self._biased(41)
+        idx = self._index(vecs[:40])
+        idx.center()
+        idx.add("new", vecs[40])
+        top_id, score = idx.search(vecs[40], top_k=1)[0]
+        assert top_id == "new"
+        assert score == pytest.approx(1.0, abs=1e-4)
+
+    def test_single_track_index_can_grow(self) -> None:
+        vecs = self._biased(2)
+        idx = self._index(vecs[:1])
+        idx.center()
+        idx.add("1", vecs[1])
+        idx.center()
+        full = self._index(vecs)
+        full.center()
+        np.testing.assert_allclose(idx._matrix, full._matrix, atol=1e-4)
+
+    def test_save_uncentred_removes_stale_centroid(self, tmp_path: Path) -> None:
+        idx = self._index(self._biased(5))
+        idx.center()
+        idx.save(tmp_path)
+        self._index(self._biased(5)).save(tmp_path)
+        assert NumpyIndex.load(tmp_path)._centroid is None
+
+
 class TestPersistence:
     """Tests for save() and load() round-trip."""
 
