@@ -212,7 +212,7 @@ Arguments:
 
 Options:
   -k, --top-k INT       Number of results to return.   [default: 10]
-  --min-score FLOAT     Minimum cosine similarity (0–1 after normalisation).
+  --min-score FLOAT     Minimum cosine similarity (−1 to 1).
                         [default: 0.0]
   -l, --library TEXT    Library to search.             [default: default]
   --json                Output results as JSON array.
@@ -224,7 +224,7 @@ Options:
 [
   {
     "rank": 1,
-    "score": 0.9732,
+    "score": 0.8451,
     "raw_score": 0.8451,
     "title": "Roygbiv",
     "artist": "Boards of Canada",
@@ -233,7 +233,7 @@ Options:
 ]
 ```
 
-`score` is min-max normalised within the result set (top result = 1.0).
+`score` is the cosine similarity clipped to 0–1.
 `raw_score` is the raw cosine similarity (range: −1 to 1).
 
 ---
