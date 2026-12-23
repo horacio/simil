@@ -12,7 +12,7 @@ from typing import Any
 
 from simil.catalog import TrackCatalog
 from simil.config import Settings
-from simil.core.exceptions import EmbeddingError, IndexEmbedderMismatch
+from simil.core.exceptions import EmbeddingError
 from simil.core.models import IndexerResult, Track
 from simil.core.protocols import Embedder
 from simil.index.numpy_index import NumpyIndex
@@ -74,18 +74,13 @@ class Indexer:
 
         Raises:
             IndexEmbedderMismatch: If the index was built with a different embedder
-                and ``full=False``.
+                or audio preprocessing and ``full=False``.
         """
         start_time = time.monotonic()
 
         # -- Embedder mismatch guard --
         if not full and self.index.size > 0:
-            stored_embedder = self.index._embedder_name
-            if stored_embedder and stored_embedder != self.embedder.name:
-                raise IndexEmbedderMismatch(
-                    f"Index was built with embedder {stored_embedder!r} but current embedder "
-                    f"is {self.embedder.name!r}. Run with --full to rebuild."
-                )
+            self.index.check_embedder(self.embedder)
 
         if full:
             logger.info("Full rebuild requested — clearing existing index and catalog.")

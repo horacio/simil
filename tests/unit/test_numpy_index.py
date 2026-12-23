@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
-from simil.core.exceptions import IndexDimensionError, IndexSchemaError, SimILIndexError
+from simil.core.exceptions import (
+    IndexDimensionError,
+    IndexEmbedderMismatch,
+    IndexSchemaError,
+    SimILIndexError,
+)
 from simil.index.numpy_index import NumpyIndex, SCHEMA_VERSION
 
 
@@ -200,3 +206,32 @@ class TestValidation:
         bad = np.full(8, float("inf"), dtype=np.float32)
         with pytest.raises(SimILIndexError):
             idx.add("t1", bad)
+
+
+class TestCheckEmbedder:
+    """Guard against mixing vectors from incompatible embedding spaces."""
+
+    @staticmethod
+    def _embedder(name: str = "mock", **config: object) -> MagicMock:
+        emb = MagicMock()
+        emb.name = name
+        emb.audio_config = config
+        return emb
+
+    def test_matching_config_survives_save_and_load(self, tmp_path: Path) -> None:
+        emb = self._embedder(n_mels=96, mono=True)
+        NumpyIndex(4, embedder_name="mock", audio_config=emb.audio_config).save(tmp_path)
+        NumpyIndex.load(tmp_path).check_embedder(emb)
+
+    def test_changed_audio_config_raises(self) -> None:
+        idx = NumpyIndex(4, embedder_name="mock", audio_config={"n_mels": 128})
+        with pytest.raises(IndexEmbedderMismatch, match="preprocessing"):
+            idx.check_embedder(self._embedder(n_mels=96))
+
+    def test_different_embedder_raises(self) -> None:
+        idx = NumpyIndex(4, embedder_name="other")
+        with pytest.raises(IndexEmbedderMismatch, match="other"):
+            idx.check_embedder(self._embedder())
+
+    def test_index_without_metadata_is_accepted(self) -> None:
+        NumpyIndex(4).check_embedder(self._embedder(n_mels=96))

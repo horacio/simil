@@ -12,8 +12,14 @@ from typing import Sequence
 import filelock
 import numpy as np
 
-from simil.core.exceptions import IndexDimensionError, IndexSchemaError, SimILIndexError
+from simil.core.exceptions import (
+    IndexDimensionError,
+    IndexEmbedderMismatch,
+    IndexSchemaError,
+    SimILIndexError,
+)
 from simil.core.models import EmbeddingVector, IndexStats
+from simil.core.protocols import Embedder
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +120,29 @@ class NumpyIndex:
         new_vecs = [np.asarray(v, dtype=np.float32) for v in vectors]
         self._ids.extend(track_ids)
         self._pending.extend(new_vecs)
+
+    def check_embedder(self, embedder: Embedder) -> None:
+        """Ensure *embedder* produces vectors comparable with the stored ones.
+
+        Vectors from a different model, or from the same model fed with
+        different audio preprocessing, live in different spaces.
+
+        Raises:
+            IndexEmbedderMismatch: If the embedder name or its audio config
+                differs from the one the index was built with.
+        """
+        if self._embedder_name and self._embedder_name != embedder.name:
+            raise IndexEmbedderMismatch(
+                f"Index was built with embedder {self._embedder_name!r} but current embedder "
+                f"is {embedder.name!r}. Run with --full to rebuild."
+            )
+        if self._audio_config and self._audio_config != embedder.audio_config:
+            raise IndexEmbedderMismatch(
+                f"Index was built with different {embedder.name!r} audio preprocessing, so its "
+                "vectors are not comparable with new ones. Rebuild it with: "
+                f"simil index PATH --embedder {embedder.name} --full "
+                "(a downloaded index must be re-published by its maintainer)."
+            )
 
     def center(self) -> np.ndarray:
         """Remove the corpus mean from all stored vectors (in-place).

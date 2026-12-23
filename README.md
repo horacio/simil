@@ -212,7 +212,7 @@ Arguments:
 
 Options:
   -k, --top-k INT       Number of results to return.   [default: 10]
-  --min-score FLOAT     Minimum cosine similarity (0–1 after normalisation).
+  --min-score FLOAT     Minimum cosine similarity (−1 to 1).
                         [default: 0.0]
   -l, --library TEXT    Library to search.             [default: default]
   --json                Output results as JSON array.
@@ -224,7 +224,7 @@ Options:
 [
   {
     "rank": 1,
-    "score": 0.9732,
+    "score": 0.8451,
     "raw_score": 0.8451,
     "title": "Roygbiv",
     "artist": "Boards of Canada",
@@ -233,7 +233,7 @@ Options:
 ]
 ```
 
-`score` is min-max normalised within the result set (top result = 1.0).
+`score` is the cosine similarity clipped to 0–1.
 `raw_score` is the raw cosine similarity (range: −1 to 1).
 
 ---
@@ -363,9 +363,9 @@ simil index ~/Music --embedder effnet-discogs
 ```
 
 **Audio preprocessing:** 16 kHz mono → log-compressed mel-spectrogram
-(128 bins, 512-point FFT, 256 hop) → non-overlapping 96-frame patches (~1.5 s
-each) → per-patch mean/std normalisation → ONNX inference → mean-pool all
-patches → L2-normalise.
+(96 bands, 512-point FFT, 256 hop, `log10(1 + 10000·x)`) → non-overlapping
+128-frame patches (~2 s each) → ONNX inference → mean-pool all patches →
+L2-normalise. This matches Essentia's `TensorflowPredictEffnetDiscogs`.
 
 ### CLAP (`clap`)
 
@@ -771,9 +771,18 @@ You switched embedders without rebuilding. Run:
 simil index ~/Music --embedder effnet-discogs --full
 ```
 
+### "Index was built with different 'effnet-discogs' audio preprocessing"
+
+The index predates a change in how audio is prepared for the model, so its
+vectors cannot be compared with new ones. Rebuild it:
+
+```bash
+simil index ~/Music --embedder effnet-discogs --full
+```
+
 ### "EmbeddingError: Audio too short"
 
-The file is too short to produce even one mel-spectrogram patch (~0.4 seconds
+The file is too short to produce even one mel-spectrogram patch (~2 seconds
 for EffNet). Skip it or find a longer version.
 
 ### "laion-clap is not installed"

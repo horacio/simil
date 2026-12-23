@@ -87,8 +87,8 @@ def test_patches_shape_normal_audio() -> None:
     audio += np.random.default_rng(0).standard_normal(len(audio)).astype(np.float32) * 0.1
     patches = _audio_to_patches(audio)
     assert patches.ndim == 3
-    assert patches.shape[1] == N_MELS
-    assert patches.shape[2] == PATCH_FRAMES
+    # The model expects (n, 128 frames, 96 mel bands) — literal on purpose.
+    assert patches.shape[1:] == (128, 96)
     assert patches.shape[0] >= 1
 
 
@@ -99,22 +99,44 @@ def test_patches_dtype_is_float32() -> None:
 
 
 def test_patches_too_short_returns_empty() -> None:
-    """Audio shorter than one patch duration → shape (0, N_MELS, PATCH_FRAMES)."""
+    """Audio shorter than one patch duration → shape (0, PATCH_FRAMES, N_MELS)."""
     # One patch needs PATCH_FRAMES * HOP_LENGTH + N_FFT samples minimum
     audio = np.zeros(100, dtype=np.float32)
     patches = _audio_to_patches(audio)
-    assert patches.shape == (0, N_MELS, PATCH_FRAMES)
+    assert patches.shape == (0, PATCH_FRAMES, N_MELS)
 
 
-def test_patches_are_normalised() -> None:
-    """Each patch should have approximately zero mean and unit std."""
-    audio = np.random.default_rng(2).standard_normal(SAMPLE_RATE * 10).astype(np.float32)
-    patches = _audio_to_patches(audio)
-    assert patches.shape[0] > 0
-    for i in range(min(5, patches.shape[0])):
-        p = patches[i]
-        assert abs(p.mean()) < 0.1, f"Patch {i} mean too large: {p.mean()}"
-        assert abs(p.std() - 1.0) < 0.1, f"Patch {i} std too far from 1: {p.std()}"
+def test_patches_match_essentia_reference() -> None:
+    """Mel bands must match Essentia's TensorflowInputMusiCNN, which the model expects.
+
+    Reference values: ``TensorflowInputMusiCNN()(audio[k*256-256 : k*256+256])``
+    for k=60 on this signal, essentia-tensorflow. The tolerance covers librosa's
+    periodic Hann window versus Essentia's symmetric one.
+    """
+    t = np.arange(SAMPLE_RATE * 3) / SAMPLE_RATE
+    audio = (
+        0.5 * np.sin(2 * np.pi * 440 * t)
+        + 0.2 * np.sin(2 * np.pi * 3000 * t)
+        + 0.05 * np.sin(2 * np.pi * 6500 * t)
+    ).astype(np.float32)
+    reference = {
+        0: 0.0004, 10: 1.0402, 11: 2.1747, 12: 5.3801, 13: 6.0892, 14: 5.6748, 15: 4.4902,
+        16: 1.6640, 40: 0.0, 65: 4.7840, 66: 4.6146, 80: 0.0, 89: 3.1562, 90: 3.1793, 95: 0.0,
+    }  # fmt: skip
+    frame = _audio_to_patches(audio)[0, 60]
+    np.testing.assert_allclose(
+        frame[list(reference)], list(reference.values()), atol=0.07
+    )
+
+
+def test_patches_preserve_time_order() -> None:
+    """Axis 1 is time: silence then tone must show up in the later frames only."""
+    audio = np.zeros(SAMPLE_RATE * 3, dtype=np.float32)
+    onset = 64 * 256
+    audio[onset:] = np.sin(2 * np.pi * 440 * np.arange(len(audio) - onset) / SAMPLE_RATE)
+    energy = _audio_to_patches(audio)[0].sum(axis=1)
+    assert energy[:60].max() == 0.0
+    assert energy[68:].min() > 1.0
 
 
 # ── embed ─────────────────────────────────────────────────────────────────────
